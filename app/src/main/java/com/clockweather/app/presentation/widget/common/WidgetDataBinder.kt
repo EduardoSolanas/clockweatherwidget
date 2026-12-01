@@ -75,7 +75,7 @@ object WidgetDataBinder {
         weatherData: WeatherData,
         temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
         iconStyle: WeatherIconMapper.IconStyle = WeatherIconMapper.IconStyle.GLASS_LAYERED,
-        renderIcon: (Context, Int) -> Bitmap? = ::renderWidgetIconBitmap,
+        renderIcon: (Context, Int) -> Bitmap? = ::renderWidgetHeroIconBitmap,
         referenceDateTime: LocalDateTime = weatherData.locationReferenceDateTime(),
         iconViewId: Int = R.id.weather_icon,
     ) {
@@ -120,7 +120,7 @@ object WidgetDataBinder {
         context: Context,
         views: RemoteViews,
         iconStyle: WeatherIconMapper.IconStyle = WeatherIconMapper.IconStyle.GLASS_LAYERED,
-        renderIcon: (Context, Int) -> Bitmap? = ::renderWidgetIconBitmap,
+        renderIcon: (Context, Int) -> Bitmap? = ::renderWidgetHeroIconBitmap,
         iconViewId: Int = R.id.weather_icon,
     ) {
         views.setTextViewText(R.id.city_name, context.getString(R.string.widget_weather_unavailable_title))
@@ -339,11 +339,31 @@ internal fun widgetIconTargetSize(
  */
 internal const val WidgetForecastIconMaxDimensionPx = 128
 
+/**
+ * Renders the hero weather icon for the widget card with its visible artwork shifted flush to
+ * the bottom edge of the bitmap canvas.
+ *
+ * Several icon assets (notably the 512x512 CLAY_3D PNGs and square 24x24 vectors) include
+ * 10-24% transparent padding beneath the artwork. Even with `weather_icon` anchored to the
+ * bottom of `weather_card`, that empty strip makes clouds and rain droplets float noticeably
+ * above the location/temperature baseline.
+ */
+internal fun renderWidgetHeroIconBitmap(
+    context: Context,
+    drawableResId: Int,
+): Bitmap? = renderWidgetIconBitmap(
+    context = context,
+    drawableResId = drawableResId,
+    maxDimensionPx = WidgetIconMaxDimensionPx,
+    alignBottom = true,
+)
+
 /** Renders a (possibly vector) drawable to a bitmap sized by [widgetIconTargetSize]. */
 internal fun renderWidgetIconBitmap(
     context: Context,
     drawableResId: Int,
     maxDimensionPx: Int = WidgetIconMaxDimensionPx,
+    alignBottom: Boolean = false,
 ): Bitmap? {
     return try {
         val drawable = AppCompatResources.getDrawable(context, drawableResId)?.mutate() ?: return null
@@ -352,10 +372,44 @@ internal fun renderWidgetIconBitmap(
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, w, h)
         drawable.draw(canvas)
-        bitmap
+        if (alignBottom) alignBitmapContentToBottom(bitmap) else bitmap
     } catch (e: Throwable) {
         null
     }
+}
+
+/**
+ * Slides a mutable bitmap's visible content down so its lowest non-transparent row touches
+ * `height - 1`, preserving canvas dimensions and artwork scale without clipping.
+ */
+internal fun alignBitmapContentToBottom(bitmap: Bitmap): Bitmap {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 1 || !bitmap.isMutable) return bitmap
+
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+    var bottomRow = -1
+    for (y in h - 1 downTo 0) {
+        val rowOffset = y * w
+        for (x in 0 until w) {
+            if ((pixels[rowOffset + x] ushr 24) != 0) {
+                bottomRow = y
+                break
+            }
+        }
+        if (bottomRow != -1) break
+    }
+
+    if (bottomRow < 0 || bottomRow == h - 1) return bitmap
+
+    val shiftDown = (h - 1) - bottomRow
+    val rowsToMove = bottomRow + 1
+    System.arraycopy(pixels, 0, pixels, shiftDown * w, rowsToMove * w)
+    pixels.fill(0, 0, shiftDown * w)
+    bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    return bitmap
 }
 
 internal fun resolveWidgetLocationLabel(

@@ -3,9 +3,12 @@ package com.clockweather.app.presentation.widget.common
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.Preferences
@@ -13,6 +16,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.clockweather.app.R
+import com.clockweather.app.domain.model.WeatherCondition
+import com.clockweather.app.presentation.settings.SettingsViewModel
 import com.clockweather.app.presentation.widget.compact.CompactWidgetProvider
 import com.clockweather.app.presentation.widget.compact.CompactWidgetUpdater
 import org.junit.Assert.assertEquals
@@ -69,20 +74,32 @@ class WidgetRenderStyleTest {
         updater = CompactWidgetUpdater(context, AppWidgetManager.getInstance(context))
     }
 
-    private fun preferences(clockTheme: String = "dark"): Preferences = mutablePreferencesOf().apply {
+    private fun preferences(
+        clockTheme: String = "dark",
+        iconStyle: String? = null,
+    ): Preferences = mutablePreferencesOf().apply {
         this[booleanPreferencesKey("use_24h_clock")] = true
         this[booleanPreferencesKey("show_date_in_widget")] = true
         this[stringPreferencesKey("temperature_unit")] = "CELSIUS"
         this[stringPreferencesKey("clock_theme")] = clockTheme
         this[stringPreferencesKey("clock_tile_size")] = "MEDIUM"
+        iconStyle?.let { this[SettingsViewModel.KEY_WEATHER_ICON_STYLE] = it }
     }
 
     /** Builds the shipped RemoteViews, applies them, and lays the tree out at a real widget size. */
-    private fun render(clockTheme: String = "dark"): View {
+    private fun render(
+        clockTheme: String = "dark",
+        iconStyle: String? = null,
+        condition: WeatherCondition = WeatherCondition.PARTLY_CLOUDY_DAY,
+    ): View {
+        val baseWeather = WidgetTestFixtures.weatherData(LocalDateTime.now())
+        val weather = baseWeather.copy(
+            currentWeather = baseWeather.currentWeather.copy(weatherCondition = condition),
+        )
         val snapshot = WidgetRenderSnapshot(
-            prefs = preferences(clockTheme),
+            prefs = preferences(clockTheme = clockTheme, iconStyle = iconStyle),
             location = WidgetTestFixtures.london,
-            weather = WidgetTestFixtures.weatherData(LocalDateTime.now()),
+            weather = weather,
         )
         val views = updater.buildViews(appWidgetId = 1, snapshot = snapshot)
         val root = views.apply(context, FrameLayout(context))
@@ -230,6 +247,112 @@ class WidgetRenderStyleTest {
             abs(weatherIcon.bottom - weatherCard.height) <= 1,
         )
         assertEquals(0, weatherIcon.paddingBottom)
+    }
+
+    @Test
+    fun `hero weather icon visible artwork sits flush on bitmap bottom so droplets align with location and temperature`() {
+        val cases = listOf(
+            SettingsViewModel.ICON_STYLE_CLAY to WeatherCondition.RAIN_SHOWER_SLIGHT,
+            SettingsViewModel.ICON_STYLE_CLAY to WeatherCondition.OVERCAST,
+            SettingsViewModel.ICON_STYLE_GLASS_AI to WeatherCondition.OVERCAST,
+        )
+
+        cases.forEach { (style, condition) ->
+            val rendered = render(iconStyle = style, condition = condition)
+            val weatherIcon = requireNotNull(rendered.findViewById<ImageView>(R.id.weather_icon))
+            val bitmap = requireNotNull((weatherIcon.drawable as? BitmapDrawable)?.bitmap) {
+                "Expected BitmapDrawable on weather_icon for $style/$condition"
+            }
+
+            val (topRow, bottomRow) = visibleVerticalBounds(bitmap)
+            assertTrue("Expected visible artwork pixels for $style/$condition", topRow in 0..bottomRow)
+            assertEquals(
+                "Hero icon $style/$condition has ${(bitmap.height - 1) - bottomRow}px of empty bottom padding " +
+                    "(bottomRow=$bottomRow, height=${bitmap.height}), floating artwork above weather_card bottom",
+                bitmap.height - 1,
+                bottomRow,
+            )
+        }
+    }
+
+    @Test
+    fun `hero bottom alignment preserves icon scale and leaves forecast row icons vertically centered`() {
+        val rendered = render(
+            iconStyle = SettingsViewModel.ICON_STYLE_CLAY,
+            condition = WeatherCondition.RAIN_SHOWER_SLIGHT,
+        )
+        val weatherIcon = requireNotNull(rendered.findViewById<ImageView>(R.id.weather_icon))
+        val heroBitmap = requireNotNull((weatherIcon.drawable as? BitmapDrawable)?.bitmap)
+        val unalignedHero = requireNotNull(
+            renderWidgetIconBitmap(context, R.drawable.ic_weather_clay_3d_rain),
+        )
+        val forecastRowBitmap = requireNotNull(
+            renderWidgetIconBitmap(context, R.drawable.ic_weather_clay_3d_rain, WidgetForecastIconMaxDimensionPx),
+        )
+
+        val (heroTop, heroBottom) = visibleVerticalBounds(heroBitmap)
+        val (unalignedTop, unalignedBottom) = visibleVerticalBounds(unalignedHero)
+        val (_, forecastBottom) = visibleVerticalBounds(forecastRowBitmap)
+
+        assertEquals(unalignedHero.width, heroBitmap.width)
+        assertEquals(unalignedHero.height, heroBitmap.height)
+        assertEquals(
+            "Shifting artwork down must preserve its rendered height without scaling or clipping",
+            unalignedBottom - unalignedTop,
+            heroBottom - heroTop,
+        )
+        assertEquals(heroBitmap.height - 1, heroBottom)
+        assertTrue(
+            "Forecast row icons should keep their centered padding rather than anchoring to the bottom",
+            forecastBottom < forecastRowBitmap.height - 1,
+        )
+    }
+
+    @Test
+    fun `alignBitmapContentToBottom shifts pixels flush to bottom row and handles already-aligned and empty bitmaps`() {
+        val shifted = Bitmap.createBitmap(4, 10, Bitmap.Config.ARGB_8888).apply {
+            setPixel(1, 2, 0xFF112233.toInt())
+            setPixel(2, 5, 0xFF445566.toInt())
+        }
+        alignBitmapContentToBottom(shifted)
+        assertEquals(0, shifted.getPixel(1, 2))
+        assertEquals(0, shifted.getPixel(2, 5))
+        assertEquals(0xFF112233.toInt(), shifted.getPixel(1, 6))
+        assertEquals(0xFF445566.toInt(), shifted.getPixel(2, 9))
+
+        val alreadyAligned = Bitmap.createBitmap(4, 6, Bitmap.Config.ARGB_8888).apply {
+            setPixel(0, 5, 0xFFAA0000.toInt())
+        }
+        alignBitmapContentToBottom(alreadyAligned)
+        assertEquals(0xFFAA0000.toInt(), alreadyAligned.getPixel(0, 5))
+
+        val transparent = Bitmap.createBitmap(4, 6, Bitmap.Config.ARGB_8888)
+        alignBitmapContentToBottom(transparent)
+        assertEquals(-1 to -1, visibleVerticalBounds(transparent))
+    }
+
+    private fun visibleVerticalBounds(bitmap: Bitmap): Pair<Int, Int> {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        var top = -1
+        var bottom = -1
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            var hasVisiblePixel = false
+            for (x in 0 until w) {
+                if ((pixels[rowOffset + x] ushr 24) > 0) {
+                    hasVisiblePixel = true
+                    break
+                }
+            }
+            if (hasVisiblePixel) {
+                if (top == -1) top = y
+                bottom = y
+            }
+        }
+        return top to bottom
     }
 
     @Test
