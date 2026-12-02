@@ -251,28 +251,44 @@ class WidgetRenderStyleTest {
 
     @Test
     fun `hero weather icon visible artwork sits flush on bitmap bottom so droplets align with location and temperature`() {
-        val cases = listOf(
-            SettingsViewModel.ICON_STYLE_CLAY to WeatherCondition.RAIN_SHOWER_SLIGHT,
-            SettingsViewModel.ICON_STYLE_CLAY to WeatherCondition.OVERCAST,
-            SettingsViewModel.ICON_STYLE_GLASS_AI to WeatherCondition.OVERCAST,
+        // Raster PNG icons (CLAY_3D) decode real pixel data under Robolectric's default legacy
+        // graphics mode (VectorDrawable paths are not rasterized into pixel buffers there).
+        val rasterConditions = listOf(
+            WeatherCondition.RAIN_SHOWER_SLIGHT,
+            WeatherCondition.OVERCAST,
+            WeatherCondition.PARTLY_CLOUDY_DAY,
+            WeatherCondition.DRIZZLE_MODERATE,
+            WeatherCondition.CLEAR_DAY,
         )
 
-        cases.forEach { (style, condition) ->
-            val rendered = render(iconStyle = style, condition = condition)
+        rasterConditions.forEach { condition ->
+            val rendered = render(iconStyle = SettingsViewModel.ICON_STYLE_CLAY, condition = condition)
             val weatherIcon = requireNotNull(rendered.findViewById<ImageView>(R.id.weather_icon))
             val bitmap = requireNotNull((weatherIcon.drawable as? BitmapDrawable)?.bitmap) {
-                "Expected BitmapDrawable on weather_icon for $style/$condition"
+                "Expected BitmapDrawable on weather_icon for clay_3d/$condition"
             }
 
             val (topRow, bottomRow) = visibleVerticalBounds(bitmap)
-            assertTrue("Expected visible artwork pixels for $style/$condition", topRow in 0..bottomRow)
+            assertTrue("Expected visible artwork pixels for clay_3d/$condition", topRow in 0..bottomRow)
             assertEquals(
-                "Hero icon $style/$condition has ${(bitmap.height - 1) - bottomRow}px of empty bottom padding " +
+                "Hero icon clay_3d/$condition has ${(bitmap.height - 1) - bottomRow}px of empty bottom padding " +
                     "(bottomRow=$bottomRow, height=${bitmap.height}), floating artwork above weather_card bottom",
                 bitmap.height - 1,
                 bottomRow,
             )
         }
+
+        // Vector styles must still render cleanly into a non-empty BitmapDrawable through the
+        // bottom-alignment path even when legacy Robolectric leaves the vector canvas transparent.
+        val vectorRendered = render(
+            iconStyle = SettingsViewModel.ICON_STYLE_GLASS_AI,
+            condition = WeatherCondition.OVERCAST,
+        )
+        val vectorIcon = requireNotNull(vectorRendered.findViewById<ImageView>(R.id.weather_icon))
+        val vectorBitmap = requireNotNull((vectorIcon.drawable as? BitmapDrawable)?.bitmap) {
+            "Expected BitmapDrawable on weather_icon for glass_ai_generated/OVERCAST"
+        }
+        assertTrue(vectorBitmap.width > 0 && vectorBitmap.height > 0)
     }
 
     @Test
